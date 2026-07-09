@@ -2,6 +2,17 @@ module CapybaraAccessibilityAudit
   module AuditSystemTestExtensions
     extend ActiveSupport::Concern
 
+    # Audit wrappers are defined on a MethodWrappers instance that's prepended
+    # to the test case class, rather than directly on the class itself. If they
+    # were defined directly on the class, any library that later re-defines the
+    # same methods on the class (for example, turbo-rails re-defines #visit and
+    # the #click_* methods on ActionDispatch::SystemTestCase after this Engine
+    # loads) would overwrite them and silently disable auditing. A prepended
+    # module precedes the class's own methods in the ancestor chain, so both
+    # definitions run regardless of load order.
+    class MethodWrappers < Module
+    end
+
     MODAL_METHODS =
       if defined?(Capybara::Session::MODAL_METHODS)
         Capybara::Session::MODAL_METHODS
@@ -18,7 +29,7 @@ module CapybaraAccessibilityAudit
       attr_accessor :accessibility_audit_auditor
 
       MODAL_METHODS.each do |method|
-        define_method method do |*arguments, **options, &block|
+        accessibility_audit_method_wrappers.define_method method do |*arguments, **options, &block|
           result = super(*arguments, **options) { skip_accessibility_audits(&block) }
           result.tap { Adapter.new(self).audit!(method) }
         end
@@ -35,7 +46,7 @@ module CapybaraAccessibilityAudit
 
       def accessibility_audit_after(*methods)
         (methods.flatten.to_set - accessibility_audit_after_methods).each do |method|
-          define_method method do |*arguments, **options, &block|
+          accessibility_audit_method_wrappers.define_method method do |*arguments, **options, &block|
             super(*arguments, **options, &block).tap { Adapter.new(self).audit!(method) }
           end
 
@@ -45,6 +56,12 @@ module CapybaraAccessibilityAudit
 
       def skip_accessibility_audit_after(*methods)
         methods.each { |method| accessibility_audit_after_methods.delete(method) }
+      end
+
+      private
+
+      def accessibility_audit_method_wrappers
+        @accessibility_audit_method_wrappers ||= MethodWrappers.new.tap { |wrappers| prepend wrappers }
       end
     end
 
